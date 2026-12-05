@@ -1,0 +1,640 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AoT x Minecraft 3D Prototype</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; user-select: none; }
+        #crosshair {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            width: 12px;
+            height: 12px;
+            transform: translate(-50%, -50%);
+            pointer-events: none;
+        }
+        #crosshair::before, #crosshair::after {
+            content: '';
+            position: absolute;
+            background: rgba(255, 255, 255, 0.8);
+        }
+        #crosshair::before { top: 5px; left: 0; width: 12px; height: 2px; }
+        #crosshair::after { top: 0; left: 5px; width: 2px; height: 12px; }
+    </style>
+</head>
+<body class="bg-gray-900 text-white select-none">
+
+    <!-- UI Overlay -->
+    <div id="ui-layer" class="absolute inset-0 pointer-events-none flex flex-col justify-between p-6 z-10">
+        <!-- Top Bar: Status & Controls Info -->
+        <div class="flex justify-between items-start">
+            <div class="bg-black/60 backdrop-blur-md p-4 rounded-xl border border-white/10 space-y-2">
+                <h1 class="text-xl font-bold text-amber-400 tracking-wider">AOT x MINECRAFT 3D</h1>
+                <div class="text-xs text-gray-300 space-y-1">
+                    <p><span class="text-amber-400 font-semibold">WASD</span> - Move | <span class="text-amber-400 font-semibold">SPACE</span> - Jump</p>
+                    <p><span class="text-amber-400 font-semibold">Q / E</span> - Left / Right ODM Hook</p>
+                    <p><span class="text-amber-400 font-semibold">SHIFT</span> - Gas Boost (Hold)</p>
+                    <p><span class="text-amber-400 font-semibold">L-Click</span> - Attack (Nape Weakspot!)</p>
+                    <p><span class="text-amber-400 font-semibold">R</span> - Titan Shift (Titan Form)</p>
+                    <p><span class="text-amber-400 font-semibold">V</span> - Switch Camera (1st / 3rd Person)</p>
+                </div>
+            </div>
+
+            <div class="bg-black/60 backdrop-blur-md p-4 rounded-xl border border-white/10 text-right space-y-1">
+                <div class="text-sm font-semibold text-gray-400">Titans Remaining</div>
+                <div id="titan-count" class="text-3xl font-extrabold text-red-500">0</div>
+            </div>
+        </div>
+
+        <!-- Crosshair -->
+        <div id="crosshair"></div>
+
+        <!-- Bottom Bar: Player Meters -->
+        <div class="w-full max-w-md mx-auto bg-black/60 backdrop-blur-md p-4 rounded-xl border border-white/10 space-y-3">
+            <!-- Gas Meter -->
+            <div>
+                <div class="flex justify-between text-xs font-semibold mb-1">
+                    <span class="text-cyan-400">ODM GAS</span>
+                    <span id="gas-val" class="text-gray-300">100%</span>
+                </div>
+                <div class="w-full bg-gray-700 h-2.5 rounded-full overflow-hidden">
+                    <div id="gas-bar" class="bg-cyan-500 h-full w-full transition-all duration-75"></div>
+                </div>
+            </div>
+
+            <!-- Blade Durability Meter -->
+            <div>
+                <div class="flex justify-between text-xs font-semibold mb-1">
+                    <span class="text-amber-400">BLADE DURABILITY</span>
+                    <span id="blade-val" class="text-gray-300">100%</span>
+                </div>
+                <div class="w-full bg-gray-700 h-2.5 rounded-full overflow-hidden">
+                    <div id="blade-bar" class="bg-amber-500 h-full w-full transition-all duration-75"></div>
+                </div>
+            </div>
+
+            <!-- Titan Cooldown -->
+            <div>
+                <div class="flex justify-between text-xs font-semibold mb-1">
+                    <span class="text-red-400">TITAN SHIFT (R)</span>
+                    <span id="titan-ready" class="text-green-400">READY</span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Start Overlay -->
+    <div id="start-screen" class="absolute inset-0 bg-black/80 flex flex-col items-center justify-center z-50">
+        <h1 class="text-5xl font-black text-amber-500 mb-4 tracking-widest text-center">ATTACK ON TITAN<br/><span class="text-3xl text-white font-normal">VOXEL PROTOTYPE</span></h1>
+        <p class="text-gray-400 mb-8 text-center max-w-md">Fly with ODM gear, slice Titan napes, or transform into the Attack Titan to defend the Wall!</p>
+        <button id="start-btn" class="pointer-events-auto bg-amber-500 hover:bg-amber-600 text-black font-bold px-8 py-4 rounded-xl text-xl transition-transform active:scale-95 shadow-lg shadow-amber-500/30 cursor-pointer">
+            CLICK TO PLAY
+        </button>
+    </div>
+
+    <script>
+        // Game State & Globals
+        let scene, camera, renderer;
+        let player, playerBody;
+        let titans = [];
+        let blocks = [];
+        let hooks = { left: null, right: null };
+        let hookLines = { left: null, right: null };
+        
+        let isThirdPerson = true;
+        let isTitan = false;
+        let titanCooldown = false;
+        
+        // Player Stats
+        let velocity = new THREE.Vector3();
+        let isGrounded = false;
+        let gas = 100;
+        let blade = 100;
+
+        // Key states
+        const keys = {};
+
+        // Voxel World Config
+        const BLOCK_SIZE = 2;
+        const WORLD_SIZE = 40;
+        const WALL_HEIGHT = 20;
+
+        const materials = {
+            grass: new THREE.MeshLambertMaterial({ color: 0x557a2b }),
+            dirt: new THREE.MeshLambertMaterial({ color: 0x5c4033 }),
+            stone: new THREE.MeshLambertMaterial({ color: 0x777777 }),
+            wood: new THREE.MeshLambertMaterial({ color: 0x8b5a2b }),
+            leaves: new THREE.MeshLambertMaterial({ color: 0x2e8b57 }),
+            titanSkin: new THREE.MeshLambertMaterial({ color: 0xe3a87c }),
+            titanFace: new THREE.MeshLambertMaterial({ color: 0xd6996d }),
+            titanEye: new THREE.MeshBasicMaterial({ color: 0x111111 }),
+            titanShifterSkin: new THREE.MeshLambertMaterial({ color: 0x8b2500 }),
+            titanShifterEye: new THREE.MeshBasicMaterial({ color: 0xff0000 }),
+            nape: new THREE.MeshLambertMaterial({ color: 0xff0000 }),
+            scoutCoat: new THREE.MeshLambertMaterial({ color: 0x8b5a2b }),
+            scoutCape: new THREE.MeshLambertMaterial({ color: 0x1c3d17 }),
+            scoutPants: new THREE.MeshLambertMaterial({ color: 0xdddddd }),
+            scoutBoots: new THREE.MeshLambertMaterial({ color: 0x221100 }),
+            gearMetal: new THREE.MeshStandardMaterial({ color: 0x888888, metalness: 0.8, roughness: 0.2 }),
+            bladeSteel: new THREE.MeshStandardMaterial({ color: 0xcccccc, metalness: 0.9, roughness: 0.1 })
+        };
+
+        function init() {
+            // Scene Setup
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x87ceeb);
+            scene.fog = new THREE.FogExp2(0x87ceeb, 0.012);
+
+            // Camera Setup
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+
+            // Renderer Setup
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+            renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+            document.body.appendChild(renderer.domElement);
+
+            // Lights
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.7);
+            scene.add(ambientLight);
+
+            const sun = new THREE.DirectionalLight(0xfff5e6, 1.0);
+            sun.position.set(100, 150, 50);
+            sun.castShadow = true;
+            sun.shadow.mapSize.width = 2048;
+            sun.shadow.mapSize.height = 2048;
+            scene.add(sun);
+
+            // Player Setup
+            createPlayer();
+
+            // Build Voxel World
+            generateWorld();
+
+            // Spawn Titans
+            spawnTitans(5);
+
+            // Event Listeners
+            window.addEventListener('resize', onWindowResize);
+            document.addEventListener('keydown', (e) => keys[e.code] = true);
+            document.addEventListener('keyup', (e) => keys[e.code] = false);
+            document.addEventListener('mousedown', onMouseDown);
+
+            // Pointer Lock Controls Activation
+            const startBtn = document.getElementById('start-btn');
+            startBtn.addEventListener('click', () => {
+                document.body.requestPointerLock();
+                document.getElementById('start-screen').classList.add('hidden');
+            });
+
+            document.addEventListener('pointerlockchange', () => {
+                if (document.pointerLockElement !== document.body) {
+                    document.getElementById('start-screen').classList.remove('hidden');
+                }
+            });
+
+            document.addEventListener('mousemove', (e) => {
+                if (document.pointerLockElement === document.body) {
+                    player.rotation.y -= e.movementX * 0.003;
+                    camera.rotation.x -= e.movementY * 0.003;
+                    camera.rotation.x = Math.max(-Math.PI / 2.5, Math.min(Math.PI / 2.5, camera.rotation.x));
+                }
+            });
+
+            // Hook visual lines setup
+            setupHooks();
+
+            // Game Loop
+            animate();
+        }
+
+        function generateWorld() {
+            // Ground
+            const groundGeo = new THREE.BoxGeometry(WORLD_SIZE * BLOCK_SIZE * 2, 2, WORLD_SIZE * BLOCK_SIZE * 2);
+            const ground = new THREE.Mesh(groundGeo, materials.grass);
+            ground.position.y = -1;
+            ground.receiveShadow = true;
+            scene.add(ground);
+            blocks.push(ground);
+
+            // Wall Maria (High Wall)
+            const wallGeo = new THREE.BoxGeometry(WORLD_SIZE * BLOCK_SIZE * 2, WALL_HEIGHT * BLOCK_SIZE, BLOCK_SIZE * 2);
+            const wall = new THREE.Mesh(wallGeo, materials.stone);
+            wall.position.set(0, (WALL_HEIGHT * BLOCK_SIZE) / 2, -WORLD_SIZE * BLOCK_SIZE + 2);
+            wall.castShadow = true;
+            wall.receiveShadow = true;
+            scene.add(wall);
+            blocks.push(wall);
+
+            // Giant Trees for Hook Swinging
+            for (let i = 0; i < 25; i++) {
+                const trunkGeo = new THREE.BoxGeometry(BLOCK_SIZE * 1.5, BLOCK_SIZE * 12, BLOCK_SIZE * 1.5);
+                const trunk = new THREE.Mesh(trunkGeo, materials.wood);
+                const rx = (Math.random() - 0.5) * (WORLD_SIZE * 1.5) * BLOCK_SIZE;
+                const rz = (Math.random() - 0.5) * (WORLD_SIZE * 1.5) * BLOCK_SIZE;
+                trunk.position.set(rx, (BLOCK_SIZE * 12) / 2, rz);
+                trunk.castShadow = true;
+                trunk.receiveShadow = true;
+                scene.add(trunk);
+                blocks.push(trunk);
+
+                // Tree Canopy
+                const leavesGeo = new THREE.BoxGeometry(BLOCK_SIZE * 5, BLOCK_SIZE * 4, BLOCK_SIZE * 5);
+                const leaves = new THREE.Mesh(leavesGeo, materials.leaves);
+                leaves.position.set(rx, BLOCK_SIZE * 12 + 2, rz);
+                leaves.castShadow = true;
+                scene.add(leaves);
+                blocks.push(leaves);
+            }
+        }
+
+        function createPlayer() {
+            player = new THREE.Group();
+            
+            // Human Scout Model Group
+            playerBody = new THREE.Group();
+
+            // Head
+            const head = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.4, 0.4), materials.titanSkin);
+            head.position.y = 1.6;
+            head.castShadow = true;
+            playerBody.add(head);
+
+            // Hair
+            const hair = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.15, 0.44), materials.scoutBoots);
+            hair.position.set(0, 1.78, 0);
+            playerBody.add(hair);
+
+            // Torso (Scout Jacket)
+            const torso = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.6, 0.3), materials.scoutCoat);
+            torso.position.y = 1.1;
+            torso.castShadow = true;
+            playerBody.add(torso);
+
+            // Green Cape
+            const cape = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.7, 0.1), materials.scoutCape);
+            cape.position.set(0, 1.05, -0.16);
+            playerBody.add(cape);
+
+            // Legs & Boots
+            const leftLeg = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.4, 0.2), materials.scoutPants);
+            leftLeg.position.set(-0.13, 0.6, 0);
+            playerBody.add(leftLeg);
+
+            const rightLeg = leftLeg.clone();
+            rightLeg.position.x = 0.13;
+            playerBody.add(rightLeg);
+
+            const leftBoot = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.4, 0.22), materials.scoutBoots);
+            leftBoot.position.set(-0.13, 0.2, 0);
+            playerBody.add(leftBoot);
+
+            const rightBoot = leftBoot.clone();
+            rightBoot.position.x = 0.13;
+            playerBody.add(rightBoot);
+
+            // ODM Gear Boxes on Hips
+            const odmLeft = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.2, 0.6), materials.gearMetal);
+            odmLeft.position.set(-0.32, 0.7, 0);
+            playerBody.add(odmLeft);
+
+            const odmRight = odmLeft.clone();
+            odmRight.position.x = 0.32;
+            playerBody.add(odmRight);
+
+            // Blades in hands
+            const bladeGeo = new THREE.BoxGeometry(0.04, 0.8, 0.08);
+            const leftBlade = new THREE.Mesh(bladeGeo, materials.bladeSteel);
+            leftBlade.position.set(-0.35, 1.0, 0.3);
+            leftBlade.rotation.x = Math.PI / 3;
+            playerBody.add(leftBlade);
+
+            const rightBlade = leftBlade.clone();
+            rightBlade.position.x = 0.35;
+            playerBody.add(rightBlade);
+
+            player.add(playerBody);
+            player.position.set(0, 2, 0);
+            scene.add(player);
+        }
+
+        function createTitanModel(height) {
+            const titanGroup = new THREE.Group();
+            const scale = height / 12;
+
+            // Torso
+            const torso = new THREE.Mesh(new THREE.BoxGeometry(3 * scale, 5 * scale, 1.8 * scale), materials.titanSkin);
+            torso.position.y = 6.5 * scale;
+            torso.castShadow = true;
+            titanGroup.add(torso);
+
+            // Abs detailing
+            const abs = new THREE.Mesh(new THREE.BoxGeometry(2.2 * scale, 3 * scale, 0.4 * scale), materials.titanFace);
+            abs.position.set(0, 6.2 * scale, 0.8 * scale);
+            titanGroup.add(abs);
+
+            // Head
+            const head = new THREE.Mesh(new THREE.BoxGeometry(2.2 * scale, 2.5 * scale, 2.2 * scale), materials.titanSkin);
+            head.position.y = 9.8 * scale;
+            head.castShadow = true;
+            titanGroup.add(head);
+
+            // Eyes
+            const leftEye = new THREE.Mesh(new THREE.BoxGeometry(0.4 * scale, 0.3 * scale, 0.2 * scale), materials.titanEye);
+            leftEye.position.set(-0.5 * scale, 10 * scale, 1.05 * scale);
+            titanGroup.add(leftEye);
+
+            const rightEye = leftEye.clone();
+            rightEye.position.x = 0.5 * scale;
+            titanGroup.add(rightEye);
+
+            // Nape (Weakspot)
+            const nape = new THREE.Mesh(new THREE.BoxGeometry(1 * scale, 1 * scale, 0.5 * scale), materials.nape);
+            nape.position.set(0, 9.5 * scale, -1.0 * scale);
+            nape.userData = { isNape: true, parentTitan: titanGroup };
+            titanGroup.add(nape);
+
+            // Arms
+            const armGeo = new THREE.BoxGeometry(1 * scale, 5 * scale, 1 * scale);
+            const leftArm = new THREE.Mesh(armGeo, materials.titanSkin);
+            leftArm.position.set(-2 * scale, 6.5 * scale, 0);
+            titanGroup.add(leftArm);
+
+            const rightArm = leftArm.clone();
+            rightArm.position.x = 2 * scale;
+            titanGroup.add(rightArm);
+
+            // Legs
+            const legGeo = new THREE.BoxGeometry(1.2 * scale, 4 * scale, 1.2 * scale);
+            const leftLeg = new THREE.Mesh(legGeo, materials.titanSkin);
+            leftLeg.position.set(-0.9 * scale, 2 * scale, 0);
+            titanGroup.add(leftLeg);
+
+            const rightLeg = leftLeg.clone();
+            rightLeg.position.x = 0.9 * scale;
+            titanGroup.add(rightLeg);
+
+            return titanGroup;
+        }
+
+        function spawnTitans(count) {
+            for (let i = 0; i < count; i++) {
+                const height = 10 + Math.random() * 6;
+                const titanGroup = createTitanModel(height);
+
+                // Position randomly
+                const rx = (Math.random() - 0.5) * (WORLD_SIZE * 1.2) * BLOCK_SIZE;
+                const rz = (Math.random() - 0.5) * (WORLD_SIZE * 1.2) * BLOCK_SIZE;
+                titanGroup.position.set(rx, 0, rz);
+                
+                titanGroup.userData = { 
+                    height: height,
+                    speed: 0.04 + Math.random() * 0.04,
+                    health: 100
+                };
+
+                scene.add(titanGroup);
+                titans.push(titanGroup);
+            }
+            updateTitanUI();
+        }
+
+        function setupHooks() {
+            const lineMat = new THREE.LineBasicMaterial({ color: 0xffffff, linewidth: 2 });
+            
+            ['left', 'right'].forEach(side => {
+                const geom = new THREE.BufferGeometry();
+                geom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+                hookLines[side] = new THREE.Line(geom, lineMat);
+                hookLines[side].visible = false;
+                scene.add(hookLines[side]);
+            });
+        }
+
+        function fireHook(side) {
+            const raycaster = new THREE.Raycaster();
+            const dir = camera.getWorldDirection(new THREE.Vector3());
+            
+            // Offset ray for left/right feel
+            if (side === 'left') dir.add(new THREE.Vector3(-0.1, 0, 0).applyQuaternion(camera.quaternion));
+            if (side === 'right') dir.add(new THREE.Vector3(0.1, 0, 0).applyQuaternion(camera.quaternion));
+            dir.normalize();
+
+            raycaster.set(player.position, dir);
+            
+            const targetableObjects = [...blocks];
+            titans.forEach(t => targetableObjects.push(...t.children));
+            
+            const intersects = raycaster.intersectObjects(targetableObjects);
+            if (intersects.length > 0 && intersects[0].distance < 70) {
+                hooks[side] = intersects[0].point.clone();
+            }
+        }
+
+        function releaseHook(side) {
+            hooks[side] = null;
+        }
+
+        function transformTitan() {
+            if (titanCooldown) return;
+
+            isTitan = !isTitan;
+            if (isTitan) {
+                // Lightning Effect
+                scene.background = new THREE.Color(0xffffcc);
+                setTimeout(() => scene.background = new THREE.Color(0x87ceeb), 150);
+
+                // Hide human body, add Attack Titan mesh
+                playerBody.visible = false;
+                if (!player.userData.titanFormMesh) {
+                    const shifterMesh = createTitanModel(16);
+                    shifterMesh.traverse(child => {
+                        if (child.isMesh && child.material !== materials.nape) {
+                            child.material = materials.titanShifterSkin;
+                        }
+                    });
+                    player.userData.titanFormMesh = shifterMesh;
+                    player.add(shifterMesh);
+                } else {
+                    player.userData.titanFormMesh.visible = true;
+                }
+            } else {
+                playerBody.visible = true;
+                if (player.userData.titanFormMesh) {
+                    player.userData.titanFormMesh.visible = false;
+                }
+                
+                titanCooldown = true;
+                document.getElementById('titan-ready').innerText = "COOLDOWN";
+                document.getElementById('titan-ready').className = "text-red-500";
+                setTimeout(() => {
+                    titanCooldown = false;
+                    document.getElementById('titan-ready').innerText = "READY";
+                    document.getElementById('titan-ready').className = "text-green-400";
+                }, 10000);
+            }
+        }
+
+        function onMouseDown(e) {
+            if (document.pointerLockElement !== document.body) return;
+
+            if (e.button === 0) { // Left Click Attack
+                if (blade <= 0 && !isTitan) return;
+                
+                const raycaster = new THREE.Raycaster();
+                raycaster.set(player.position, camera.getWorldDirection(new THREE.Vector3()));
+                
+                const napes = [];
+                titans.forEach(t => {
+                    t.children.forEach(c => { if(c.userData.isNape) napes.push(c); });
+                });
+
+                const intersects = raycaster.intersectObjects(napes);
+                if (intersects.length > 0 && intersects[0].distance < (isTitan ? 15 : 6)) {
+                    const hitTitan = intersects[0].object.userData.parentTitan;
+                    killTitan(hitTitan);
+                    if (!isTitan) {
+                        blade = Math.max(0, blade - 20);
+                        updateMeters();
+                    }
+                }
+            }
+        }
+
+        function killTitan(titan) {
+            scene.remove(titan);
+            titans = titans.filter(t => t !== titan);
+            updateTitanUI();
+        }
+
+        function updateTitanUI() {
+            document.getElementById('titan-count').innerText = titans.length;
+        }
+
+        function updateMeters() {
+            document.getElementById('gas-bar').style.width = gas + '%';
+            document.getElementById('gas-val').innerText = Math.round(gas) + '%';
+            document.getElementById('blade-bar').style.width = blade + '%';
+            document.getElementById('blade-val').innerText = Math.round(blade) + '%';
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // Logic & Physics Loop
+        function animate() {
+            requestAnimationFrame(animate);
+
+            // Controls input
+            if (keys['KeyQ']) { if (!hooks.left) fireHook('left'); } else { releaseHook('left'); }
+            if (keys['KeyE']) { if (!hooks.right) fireHook('right'); } else { releaseHook('right'); }
+            if (keys['KeyR'] && !keys['KeyR_pressed']) { transformTitan(); keys['KeyR_pressed'] = true; }
+            if (!keys['KeyR']) keys['KeyR_pressed'] = false;
+            if (keys['KeyV'] && !keys['KeyV_pressed']) { isThirdPerson = !isThirdPerson; keys['KeyV_pressed'] = true; }
+            if (!keys['KeyV']) keys['KeyV_pressed'] = false;
+
+            // Player Movement (Ground & Air)
+            const moveSpeed = isTitan ? 0.4 : 0.15;
+            const moveDir = new THREE.Vector3();
+            if (keys['KeyW']) moveDir.z -= 1;
+            if (keys['KeyS']) moveDir.z += 1;
+            if (keys['KeyA']) moveDir.x -= 1;
+            if (keys['KeyD']) moveDir.x += 1;
+            moveDir.normalize().applyQuaternion(player.quaternion);
+
+            velocity.x += moveDir.x * moveSpeed;
+            velocity.z += moveDir.z * moveSpeed;
+
+            // ODM Hook Physics
+            let activeHooks = 0;
+            const hookPull = new THREE.Vector3();
+
+            ['left', 'right'].forEach(side => {
+                if (hooks[side]) {
+                    activeHooks++;
+                    const target = hooks[side];
+                    const dir = new THREE.Vector3().subVectors(target, player.position).normalize();
+                    hookPull.add(dir);
+
+                    // Render lines
+                    const positions = hookLines[side].geometry.attributes.position.array;
+                    positions[0] = player.position.x;
+                    positions[1] = player.position.y + 1;
+                    positions[2] = player.position.z;
+                    positions[3] = target.x;
+                    positions[4] = target.y;
+                    positions[5] = target.z;
+                    hookLines[side].geometry.attributes.position.needsUpdate = true;
+                    hookLines[side].visible = true;
+                } else {
+                    hookLines[side].visible = false;
+                }
+            });
+
+            if (activeHooks > 0) {
+                hookPull.normalize().multiplyScalar(0.08 * (keys['ShiftLeft'] && gas > 0 ? 2.5 : 1.2));
+                velocity.add(hookPull);
+                if (keys['ShiftLeft'] && gas > 0) {
+                    gas = Math.max(0, gas - 0.1);
+                    updateMeters();
+                }
+            }
+
+            // Gravity & Friction
+            velocity.y -= 0.015; // Gravity
+            velocity.x *= 0.92;
+            velocity.z *= 0.92;
+
+            // Jump
+            if (isGrounded && keys['Space']) {
+                velocity.y = isTitan ? 0.5 : 0.35;
+                isGrounded = false;
+            }
+
+            // Apply Velocity
+            player.position.add(velocity);
+
+            // Ground Collision
+            const groundY = 0;
+            if (player.position.y <= groundY) {
+                player.position.y = groundY;
+                velocity.y = 0;
+                isGrounded = true;
+            }
+
+            // AI Titan Behavior (Walk towards player)
+            titans.forEach(t => {
+                const dir = new THREE.Vector3().subVectors(player.position, t.position);
+                dir.y = 0;
+                if (dir.length() > 3) {
+                    dir.normalize();
+                    t.position.add(dir.multiplyScalar(t.userData.speed));
+                    t.lookAt(player.position.x, t.position.y, player.position.z);
+                }
+            });
+
+            // Camera Follow
+            if (isThirdPerson) {
+                const camOffset = isTitan ? new THREE.Vector3(0, 12, 18) : new THREE.Vector3(0, 3, 6);
+                camOffset.applyQuaternion(player.quaternion);
+                camera.position.copy(player.position).add(camOffset);
+                camera.lookAt(player.position.clone().add(new THREE.Vector3(0, isTitan ? 5 : 1.5, 0)));
+            } else {
+                camera.position.copy(player.position).add(new THREE.Vector3(0, isTitan ? 8 : 1.6, 0));
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        window.onload = init;
+    </script>
+</body>
+</html>
